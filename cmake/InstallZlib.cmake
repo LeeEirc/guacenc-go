@@ -1,0 +1,12 @@
+file(MAKE_DIRECTORY "${PREFIX}/lib" "${PREFIX}/include" "${PREFIX}/lib/pkgconfig")
+set(_archive "${BINARY_DIR}/libz.a")
+if(NOT EXISTS "${_archive}")
+    set(_archive "${BINARY_DIR}/libzlibstatic.a")
+endif()
+if(NOT EXISTS "${_archive}")
+    message(FATAL_ERROR "Cannot find the target zlib static archive in ${BINARY_DIR}")
+endif()
+file(COPY_FILE "${_archive}" "${PREFIX}/lib/libz.a" ONLY_IF_DIFFERENT)
+file(COPY "${SOURCE_DIR}/zlib.h" "${BINARY_DIR}/zconf.h" DESTINATION "${PREFIX}/include")
+file(WRITE "${PREFIX}/lib/pkgconfig/zlib.pc"
+    "prefix=\${pcfiledir}/../..\nlibdir=\${prefix}/lib\nincludedir=\${prefix}/include\nName: zlib\nDescription: zlib compression library\nVersion: ${VERSION}\nLibs: -L\${libdir} -lz\nCflags: -I\${includedir}\n")

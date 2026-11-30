@@ -1,0 +1,8 @@
+{
+  "version": "13.3",
+  "url": "https://github.com/joseluisq/macosx-sdks/releases/download/13.3/MacOSX13.3.sdk.tar.xz",
+  "sha256": "518e35eae6039b3f64e8025f4525c1c43786cc5cf39459d609852faf091e34be",
+  "archive": "MacOSX13.3.sdk.tar.xz",
+  "directory": "MacOSX13.3.sdk",
+  "source": "https://github.com/joseluisq/macosx-sdks/releases/tag/13.3"
+}

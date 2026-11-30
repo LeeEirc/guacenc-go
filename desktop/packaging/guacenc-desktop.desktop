@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Guacenc Studio
+Comment=Play and convert Guacamole recordings
+Icon=video-x-generic
+Exec=/usr/lib/guacenc-desktop/guacenc-desktop %f
+Categories=AudioVideo;Player;
+Terminal=false

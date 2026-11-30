@@ -1,0 +1,260 @@
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布版本标签，例如 v0.3.1。留空只构建和测试。'
+        type: string
+        required: false
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-amd64, linux-arm64, windows-amd64, windows-arm64, darwin-amd64, darwin-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set release version
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Expected a release tag such as v0.3.1'
+            exit 1
+          fi
+          echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install dependency build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm cmake ninja-build pkg-config xz-utils python3-venv nasm make
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/pip" install meson==1.12.1
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Zig with verified checksum
+        run: |
+          version=$(jq -r .zig libguacenc/deps.lock.json)
+          curl -fsSL --retry 3 https://ziglang.org/download/index.json -o "$RUNNER_TEMP/zig-index.json"
+          url=$(jq -r --arg v "$version" '.[$v]["x86_64-linux"].tarball' "$RUNNER_TEMP/zig-index.json")
+          checksum=$(jq -r --arg v "$version" '.[$v]["x86_64-linux"].shasum' "$RUNNER_TEMP/zig-index.json")
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$checksum  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Build desktop, CLI, and tests from source
+        run: |
+          args=()
+          if [[ -n "$RELEASE_TAG" ]]; then
+            args+=("-DGUACENC_VERSION=$VERSION")
+          fi
+          cmake --preset "${{ matrix.target }}" "${args[@]}"
+          cmake --build --preset "${{ matrix.target }}" --target release desktop test-binaries --parallel 4
+      - name: Run host tests
+        if: matrix.target == 'linux-amd64'
+        run: ctest --preset linux-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guacenc-${{ matrix.target }}
+          path: |
+            dist/guacenc-${{ matrix.target }}*
+            dist/guacenc-desktop-${{ matrix.target }}*
+            build/cmake/${{ matrix.target }}/tests/
+          if-no-files-found: error
+
+  runtime:
+    name: Runtime (${{ matrix.target }})
+    needs: build
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-24.04
+            suffix: ''
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            suffix: ''
+          - target: windows-amd64
+            runner: windows-2025
+            suffix: .exe
+          - target: windows-arm64
+            runner: windows-11-arm
+            suffix: .exe
+          - target: darwin-amd64
+            runner: macos-15-intel
+            suffix: ''
+          - target: darwin-arm64
+            runner: macos-15
+            suffix: ''
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: guacenc-${{ matrix.target }}
+          path: incoming
+      - name: Install FFmpeg on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+      - name: Verify native runner and application architecture
+        run: |
+          target="${{ matrix.target }}"
+          logs="runtime-logs/$target"
+          mkdir -p "$logs"
+          printf 'target=%s\nrunner_os=%s\nrunner_arch=%s\n' "$target" "$RUNNER_OS" "$RUNNER_ARCH" | tee "$logs/runner.log"
+          case "$target" in
+            *-amd64) expected_arch=X64 ;;
+            *-arm64) expected_arch=ARM64 ;;
+          esac
+          case "$target" in
+            linux-*) expected_os=Linux ;;
+            windows-*) expected_os=Windows ;;
+            darwin-*) expected_os=macOS ;;
+          esac
+          if [[ "$RUNNER_ARCH" != "$expected_arch" || "$RUNNER_OS" != "$expected_os" ]]; then
+            echo "::error::Expected $expected_os/$expected_arch, got $RUNNER_OS/$RUNNER_ARCH"
+            exit 1
+          fi
+          binary="$PWD/incoming/dist/guacenc-${{ matrix.target }}${{ matrix.suffix }}"
+          tests="$PWD/incoming/build/cmake/${{ matrix.target }}/tests"
+          chmod +x "$binary" "$tests/"*
+          "$binary" version 2>&1 | tee "$logs/version.log"
+          grep -F -- "${target%%-*}/${target#*-}" "$logs/version.log"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            grep -F "guacenc ${RELEASE_TAG#v} (" "$logs/version.log"
+          fi
+      - name: Test renderer, image codecs, and file locks
+        working-directory: internal/renderer
+        run: ../../incoming/build/cmake/${{ matrix.target }}/tests/renderer.test${{ matrix.suffix }} -test.v -test.timeout=5m 2>&1 | tee ../../runtime-logs/${{ matrix.target }}/renderer.log
+      - name: Test image and video export
+        working-directory: internal/export
+        run: ../../incoming/build/cmake/${{ matrix.target }}/tests/export.test${{ matrix.suffix }} -test.v -test.timeout=5m 2>&1 | tee ../../runtime-logs/${{ matrix.target }}/export.log
+      - name: Test playback and HTTP controls
+        working-directory: internal/player
+        run: ../../incoming/build/cmake/${{ matrix.target }}/tests/player.test${{ matrix.suffix }} -test.v -test.timeout=5m 2>&1 | tee ../../runtime-logs/${{ matrix.target }}/player.log
+      - name: Test CLI
+        working-directory: cmd/guacenc
+        run: ../../incoming/build/cmake/${{ matrix.target }}/tests/guacenc.test${{ matrix.suffix }} -test.v -test.timeout=5m 2>&1 | tee ../../runtime-logs/${{ matrix.target }}/cli.log
+      - name: Export with the standalone CLI package
+        run: |
+          target="${{ matrix.target }}"
+          mkdir -p incoming/cli incoming/cli-smoke/empty-path
+          tar -xzf "incoming/dist/guacenc-$target.tar.gz" -C incoming/cli
+          cli="$PWD/incoming/cli/bin/guacenc${{ matrix.suffix }}"
+          test -x "$PWD/incoming/cli/bin/guacenc-ffmpeg${{ matrix.suffix }}"
+          cd incoming/cli-smoke
+          printf '%s' '4.size,1.0,1.8,1.8;4.sync,1.0;4.sync,3.200;' > smoke.replay
+          "$cli" info -i smoke.replay | grep -F '"last_timestamp":200'
+          PATH="$PWD/empty-path" "$cli" video -i smoke.replay -o smoke.mp4
+          test "$(dd if=smoke.mp4 bs=1 skip=4 count=4 2>/dev/null)" = ftyp
+          grep -aFq 'avcC' smoke.mp4
+      - name: Test desktop commands and playback integration
+        run: |
+          target="${{ matrix.target }}"
+          package="guacenc-desktop-$target"
+          mkdir -p incoming/desktop
+          case "$RUNNER_OS" in
+            Windows)
+              unzip -q "incoming/dist/$package.zip" -d incoming/desktop
+              bin="$PWD/incoming/desktop/$package"
+              ;;
+            macOS)
+              tar -xzf "incoming/dist/$package.tar.gz" -C incoming/desktop
+              bin="$PWD/incoming/desktop/Guacenc Studio.app/Contents/MacOS"
+              ;;
+            Linux)
+              tar -xzf "incoming/dist/$package.tar.gz" -C incoming/desktop
+              bin="$PWD/incoming/desktop/$package"
+              ;;
+          esac
+          printf '%s' '4.size,1.0,1.8,1.8;4.sync,1.0;4.sync,3.200;' > incoming/desktop/smoke.replay
+          "$bin/guacenc${{ matrix.suffix }}" video --ffmpeg "$bin/ffmpeg${{ matrix.suffix }}" \
+            -i incoming/desktop/smoke.replay -o incoming/desktop/smoke.mp4
+          test -s incoming/desktop/smoke.mp4
+          export PATH="$bin:$PATH"
+          export GUACENC_TEST_ENGINE="$bin/guacenc${{ matrix.suffix }}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            GUACENC_TEST_ENGINE="$(cygpath -w "$GUACENC_TEST_ENGINE")"
+          fi
+          ./incoming/build/cmake/${{ matrix.target }}/tests/desktop.test${{ matrix.suffix }} -test.v -test.timeout=5m 2>&1 | tee runtime-logs/${{ matrix.target }}/desktop.log
+      - name: Upload runtime test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-logs-${{ matrix.target }}
+          path: runtime-logs/${{ matrix.target }}/
+          if-no-files-found: warn
+
+  release:
+    needs: runtime
+    if: github.event_name == 'push' || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: guacenc-*
+          path: incoming
+          merge-multiple: true
+      - name: Publish verified packages
+        working-directory: incoming/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          packages=(
+            guacenc-{linux,windows,darwin}-{amd64,arm64}.tar.gz
+            guacenc-desktop-{linux,darwin}-{amd64,arm64}.tar.gz
+            guacenc-desktop-windows-{amd64,arm64}.zip
+            guacenc-desktop-linux-{amd64,arm64}.deb
+          )
+          checksums=("${packages[@]/%/.sha256}")
+          sha256sum --check --strict "${checksums[@]}"
+
+          ref="refs/tags/$RELEASE_TAG"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && ! git ls-remote --exit-code --refs origin "$ref" >/dev/null; then
+            git push origin "HEAD:$ref"
+          fi
+          git fetch --no-tags origin "$ref"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Tag $RELEASE_TAG points to a different commit"
+            exit 1
+          fi
+
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$RELEASE_TAG" "${packages[@]}" "${checksums[@]}" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false
+            else
+              echo "Release $RELEASE_TAG is already published."
+            fi
+          else
+            gh release create "$RELEASE_TAG" "${packages[@]}" "${checksums[@]}" --verify-tag --generate-notes
+          fi

@@ -1,0 +1,12 @@
+.git
+.idea
+.venv
+build
+dist
+zig-out
+.zig-cache
+*.part*
+*.replay*
+*.mp4
+*.guac
+*.guac.gz

@@ -1,0 +1,21 @@
+/build/
+/dist/
+/.cache/
+/zig-out/
+/.zig-cache/
+CMakeUserPresets.json
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+.DS_Store
+# Local recordings and reference videos are not source fixtures.
+/*.part
+/*.part.gz
+/*.replay
+/*.replay.gz
+/*.mp4
+# Local editor/tool state
+.idea/
+.vscode/

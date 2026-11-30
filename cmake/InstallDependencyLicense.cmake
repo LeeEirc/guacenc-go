@@ -1,0 +1,6 @@
+file(GLOB _notices "${SOURCE_DIR}/COPYING*" "${SOURCE_DIR}/LICENSE*" "${SOURCE_DIR}/README.ijg")
+foreach(_notice IN LISTS _notices)
+    if(NOT IS_DIRECTORY "${_notice}")
+        file(COPY "${_notice}" DESTINATION "${PREFIX}/licenses/${DEPENDENCY}")
+    endif()
+endforeach()

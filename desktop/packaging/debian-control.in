@@ -1,0 +1,9 @@
+Package: guacenc-desktop
+Version: @version@
+Architecture: @arch@
+Maintainer: guacenc-go contributors <noreply@github.com>
+Depends: libgtk-4-1 (>= 4.14)@encoder_dependency@
+Section: video
+Priority: optional
+Description: Play and convert Apache Guacamole recordings
+ Native desktop player and H.264 MP4 exporter for Guacamole recordings.

@@ -1,0 +1,111 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "cross",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cmake/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/zig.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_LIBDIR": "lib"
+      }
+    },
+    {
+      "name": "linux-amd64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "linux-amd64"
+      }
+    },
+    {
+      "name": "linux-arm64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "linux-arm64"
+      }
+    },
+    {
+      "name": "windows-amd64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "windows-amd64"
+      }
+    },
+    {
+      "name": "windows-arm64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "windows-arm64"
+      }
+    },
+    {
+      "name": "darwin-amd64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "darwin-amd64"
+      }
+    },
+    {
+      "name": "darwin-arm64",
+      "inherits": "cross",
+      "cacheVariables": {
+        "GUACENC_TARGET": "darwin-arm64"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-amd64",
+      "configurePreset": "linux-amd64",
+      "jobs": 4
+    },
+    {
+      "name": "linux-arm64",
+      "configurePreset": "linux-arm64",
+      "jobs": 4
+    },
+    {
+      "name": "windows-amd64",
+      "configurePreset": "windows-amd64",
+      "jobs": 4
+    },
+    {
+      "name": "windows-arm64",
+      "configurePreset": "windows-arm64",
+      "jobs": 4
+    },
+    {
+      "name": "darwin-amd64",
+      "configurePreset": "darwin-amd64",
+      "jobs": 4
+    },
+    {
+      "name": "darwin-arm64",
+      "configurePreset": "darwin-arm64",
+      "jobs": 4
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-amd64",
+      "configurePreset": "linux-amd64",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-arm64",
+      "configurePreset": "linux-arm64",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
