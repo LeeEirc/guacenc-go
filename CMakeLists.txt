@@ -4,7 +4,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 # Each target builds its dependencies locally; no dependency package is imported.
 set(GUACENC_DEPS_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/deps/install")
-set(GUACENC_VERSION "0.3.0" CACHE STRING "Application version for release packages")
+set(GUACENC_VERSION "0.0.1" CACHE STRING "Application version for release packages")
 project(guacenc VERSION ${GUACENC_VERSION} LANGUAGES C)
 include(GNUInstallDirs)
 include(CTest)

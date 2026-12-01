@@ -39,13 +39,13 @@ For macOS, CMake downloads the macOS 13.3 system SDK from [joseluisq/macosx-sdks
 
 ## GitHub Actions and releases
 
-Open **Actions → build → Run workflow** and select the branch to build. Leave **release_tag** empty to build, test, and download the workflow artifacts. To publish a release, enter a version tag such as `v0.3.1`. After all six targets pass, the workflow creates the tag on the tested commit and publishes the CLI archives, desktop packages, and their SHA256 files to GitHub Releases. An existing tag must point to the tested commit.
+Open **Actions → build → Run workflow** and select the branch to build. Leave **release_tag** empty to build, test, and download the workflow artifacts. To publish a release, enter a version tag such as `v0.0.1`. After all six targets pass, the workflow creates the tag on the tested commit and publishes the CLI archives, desktop packages, and their SHA256 files to GitHub Releases. An existing tag must point to the tested commit.
 
 You can also start a release by pushing a version tag from the commit you want to ship.
 
 ```sh
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.0.1
+git push origin v0.0.1
 ```
 
 Each Ubuntu build job compiles the dependencies, application, and test binaries from source. Workflow artifacts preserve the `dist/` and `build/cmake/<target>/tests/` paths. Runtime jobs download them under `incoming/` and execute the test binaries on matching Linux, Windows, and macOS runners.
