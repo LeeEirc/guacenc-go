@@ -30,6 +30,8 @@ type Options struct {
 	AllSyncs bool
 	// Force bypasses the recording's advisory read lock.
 	Force bool
+	// SkipDamagedImages lets playback continue past incomplete image streams.
+	SkipDamagedImages bool
 }
 
 type Stats struct {
@@ -71,7 +73,7 @@ func render(ctx context.Context, path string, opts Options, callback func(Frame)
 	state := &renderState{ctx: ctx, callback: callback, borrowed: borrowed}
 	handle := cgo.NewHandle(state)
 	defer handle.Delete()
-	stats, err := withInput(ctx, path, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
+	stats, err := withInput(ctx, path, opts, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
 		return C.guacenc_go_render(cpath, C.uintptr_t(handle), boolean(!opts.AllSyncs), boolean(opts.Force), control, out, message, size)
 	})
 	if state.panicked {
@@ -88,9 +90,9 @@ func render(ctx context.Context, path string, opts Options, callback func(Frame)
 // presentations before a drawable screen exists. The timestamps are useful
 // for a playback progress bar; Render determines actual drawable frames.
 // Inspect checks protocol framing, not every instruction's semantic validity.
-func Inspect(ctx context.Context, path string, force bool) (Stats, error) {
-	return withInput(ctx, path, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
-		return C.guacenc_inspect_file(cpath, boolean(force), control, out, message, size)
+func Inspect(ctx context.Context, path string, opts Options) (Stats, error) {
+	return withInput(ctx, path, opts, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
+		return C.guacenc_inspect_file(cpath, boolean(opts.Force), control, out, message, size)
 	})
 }
 
@@ -143,14 +145,14 @@ func boolean(value bool) C.int {
 	return 0
 }
 
-func withInput(ctx context.Context, path string, run func(*C.char, *C.guacenc_render_control, *C.guacenc_render_stats, *C.char, C.size_t) C.int) (Stats, error) {
+func withInput(ctx context.Context, path string, opts Options, run func(*C.char, *C.guacenc_render_control, *C.guacenc_render_stats, *C.char, C.size_t) C.int) (Stats, error) {
 	if err := ctx.Err(); err != nil {
 		return Stats{}, err
 	}
 	if strings.IndexByte(path, 0) >= 0 {
 		return Stats{}, errors.New("recording path contains a NUL byte")
 	}
-	rawPath, cleanup, err := PrepareInput(ctx, path)
+	rawPath, cleanup, err := PrepareInput(ctx, path, opts)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -162,6 +164,9 @@ func withInput(ctx context.Context, path string, run func(*C.char, *C.guacenc_re
 		return Stats{}, errors.New("cannot allocate render cancellation control")
 	}
 	defer C.guacenc_render_control_free(control)
+	if opts.SkipDamagedImages {
+		C.guacenc_render_control_skip_damaged_images(control)
+	}
 	stop := make(chan struct{})
 	stopped := make(chan struct{})
 	go func() {
@@ -207,7 +212,7 @@ func (r contextReader) Read(p []byte) (int, error) {
 
 // PrepareInput expands a gzip recording once for a playback session. The
 // caller releases the backing file after all seeks and inspection have ended.
-func PrepareInput(ctx context.Context, path string) (string, func(), error) {
+func PrepareInput(ctx context.Context, path string, opts Options) (string, func(), error) {
 	source, err := os.Open(path)
 	if err != nil {
 		return "", nil, err
@@ -241,7 +246,12 @@ func PrepareInput(ctx context.Context, path string) (string, func(), error) {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.Remove(temporary.Name()) }
-	_, copyErr := io.CopyBuffer(temporary, contextReader{ctx, compressed}, make([]byte, 1024*1024))
+	written, copyErr := io.CopyBuffer(temporary, contextReader{ctx, compressed}, make([]byte, 1024*1024))
+	// A recording interrupted during compression may still contain complete
+	// presentations. Let the playback parser inspect that prefix.
+	if opts.SkipDamagedImages && written > 0 && errors.Is(copyErr, io.ErrUnexpectedEOF) {
+		copyErr = nil
+	}
 	closeErr := temporary.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
 		cleanup()

@@ -167,7 +167,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		}
 		stats, err = export.Video(ctx, input, output, opts)
 	case "info":
-		stats, err = renderer.Inspect(ctx, input, force)
+		stats, err = renderer.Inspect(ctx, input, renderer.Options{Force: force})
 	case "play":
 		return play(ctx, input, listen, force, noOpen, speed, out, stderr)
 	}

@@ -33,7 +33,7 @@ type Player struct {
 	renderCancel   context.CancelFunc
 	wg             sync.WaitGroup
 	path           string
-	force          bool
+	renderOptions  renderer.Options
 	generation     uint64
 	wake           chan struct{}
 	base           float64
@@ -62,14 +62,19 @@ func NewNative(ctx context.Context, path string) *Player {
 
 func newPlayer(ctx context.Context, path string, force, raw bool) *Player {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &Player{raw: raw, changed: make(chan struct{}, 1), ctx: ctx, cancel: cancel, path: path, force: force, wake: make(chan struct{}), state: State{Speed: 1, Playing: true, Duration: -1}}
+	p := &Player{
+		ctx: ctx, cancel: cancel, path: path, raw: raw,
+		renderOptions: renderer.Options{Force: force, SkipDamagedImages: true},
+		changed:       make(chan struct{}, 1), wake: make(chan struct{}),
+		state: State{Speed: 1, Playing: true, Duration: -1},
+	}
 	p.mu.Lock()
 	p.startLocked(0)
 	p.wg.Add(1)
 	p.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
-		stats, err := renderer.Inspect(ctx, path, force)
+		stats, err := renderer.Inspect(ctx, path, p.renderOptions)
 		if err != nil {
 			return
 		}
@@ -287,7 +292,7 @@ func (p *Player) render(ctx context.Context, generation uint64, target float64) 
 	var previous *renderer.Frame
 	started := false
 	seen := false
-	stats, err := renderer.RenderBorrowed(ctx, p.path, renderer.Options{Force: p.force}, func(f renderer.Frame) error {
+	stats, err := renderer.RenderBorrowed(ctx, p.path, p.renderOptions, func(f renderer.Frame) error {
 		if !seen {
 			first = f.Timestamp
 			seen = true

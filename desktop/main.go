@@ -204,7 +204,7 @@ func studio(cx *core.Scope, s recordingSession) core.Node {
 	refresh()
 
 	row := core.Style{Direction: core.Row, Gap: 12, AlignItems: core.AlignCenter}
-	fill := core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}
+	fill := core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}
 	muted := core.RGB(0xAAB7C6)
 	text := func(content string) core.Text {
 		return core.Text{Content: content, Style: core.Style{FontSize: 13, Color: muted}}

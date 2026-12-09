@@ -29,7 +29,7 @@ func TestWindowsRecordingLock(t *testing.T) {
 	for _, inspect := range []bool{false, true} {
 		var err error
 		if inspect {
-			_, err = Inspect(context.Background(), path, false)
+			_, err = Inspect(context.Background(), path, Options{})
 		} else {
 			_, err = Render(context.Background(), path, Options{}, func(Frame) error { return nil })
 		}

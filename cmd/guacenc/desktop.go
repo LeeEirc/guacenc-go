@@ -45,7 +45,7 @@ func desktopWorker(ctx context.Context, args []string, out, stderr io.Writer) er
 			}
 		}
 	}()
-	path, cleanup, err := renderer.PrepareInput(ctx, args[1])
+	path, cleanup, err := renderer.PrepareInput(ctx, args[1], renderer.Options{SkipDamagedImages: true})
 	if err != nil {
 		return err
 	}

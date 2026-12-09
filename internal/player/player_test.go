@@ -103,6 +103,30 @@ func TestSeekExactTimestampWhilePaused(t *testing.T) {
 	}
 }
 
+func TestNativePlaybackSeeksPastDamagedBlob(t *testing.T) {
+	data := instruction("size", 0, 4, 2) + instruction("sync", 1000) +
+		instruction("img", 0, 12, 0, "image/jpeg", 0, 0) + "4.blob,1.0,12./9j/;" + instruction("end", 0) +
+		instruction("rect", 0, 0, 0, 4, 2) + instruction("cfill", 12, 0, 0, 255, 0, 255) +
+		instruction("sync", 2000) + instruction("sync", 4000) + "4.blob,1.0,8.AA"
+	path := filepath.Join(t.TempDir(), "partial.replay")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := NewNative(context.Background(), path)
+	defer p.Close()
+	await(t, p, func(s State) bool { return s.Sequence > 0 && s.Duration == 3 })
+	p.Pause()
+	previous := p.State().Sequence
+	if err := p.Seek(1.5); err != nil {
+		t.Fatal(err)
+	}
+	await(t, p, func(s State) bool { return !s.Loading && s.Sequence > previous })
+	state, frame := p.TakeSnapshot(nil)
+	if state.Position != 1.5 || state.Playing || frame == nil || !bytes.Equal(frame.Pix[:4], []byte{0, 255, 0, 255}) {
+		t.Fatalf("seek after damaged image: %+v, frame %v", state, frame)
+	}
+}
+
 func TestHTTPAuthorizationAndControls(t *testing.T) {
 	p := New(context.Background(), recording(t), false)
 	defer p.Close()

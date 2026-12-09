@@ -1,6 +1,6 @@
 # Rendering and tests
 
-The CLI and desktop application share a rendering engine. Zig compiles the Guacamole 1.6.0 parser, instruction handlers, image decoders, and Cairo compositor. Go calls the native renderer through cgo.
+The CLI and desktop application share a rendering engine. Zig compiles the Guacamole 1.6.0 parser, instruction handlers, PNG and WebP decoders, and Cairo compositor. The JPEG adapter returns libjpeg-turbo decoding errors to the renderer so playback can discard a damaged image. Go calls the native renderer through cgo.
 
 The public C ABI is `libguacenc/include/guacenc/renderer.h`. Frames from `renderer.Render` own their pixel bytes. The player uses `RenderBorrowed` to access native pixels for the duration of a callback and copies only the frames it retains. Their internal format is native-endian premultiplied ARGB32 (BGRA bytes on little-endian systems); `RGBA()` returns independent straight-alpha RGBA pixels. Native frames are borrowed only for the callback duration. Rendering sessions are serialized because upstream's layer compositor has shared sort state. Use separate processes for parallel recording renders.
 

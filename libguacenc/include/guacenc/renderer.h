@@ -56,6 +56,9 @@ GUACENC_API int guacenc_render_file(const char* path,
  * calls to cancel have finished. Cancellation is thread-safe. */
 typedef struct guacenc_render_control guacenc_render_control;
 GUACENC_API guacenc_render_control* guacenc_render_control_alloc(void);
+/* Enable best-effort recovery of damaged image streams for playback.
+ * Call before starting rendering or inspection with this control. */
+GUACENC_API void guacenc_render_control_skip_damaged_images(guacenc_render_control* control);
 GUACENC_API void guacenc_render_control_cancel(guacenc_render_control* control);
 GUACENC_API void guacenc_render_control_free(guacenc_render_control* control);
 GUACENC_API int guacenc_render_file_controlled(const char* path,

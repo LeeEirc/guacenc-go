@@ -217,6 +217,65 @@ func TestGzipMagicAndUTF8(t *testing.T) {
 	if _, err := Render(context.Background(), writeRecording(t, string(broken)), Options{}, func(Frame) error { return nil }); err == nil {
 		t.Fatal("truncated gzip was accepted")
 	}
+	opts := Options{SkipDamagedImages: true}
+	if stats, err := Render(context.Background(), writeRecording(t, string(broken)), opts, func(Frame) error { return nil }); err != nil || stats.LastTimestamp != 2000 {
+		t.Fatalf("playback of interrupted gzip: %+v, %v", stats, err)
+	}
+}
+
+func TestPlaybackSkipsDamagedImageStreams(t *testing.T) {
+	jpeg, err := os.ReadFile(filepath.Join("..", "..", "tests", "data", "red.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	red := base64.StdEncoding.EncodeToString(jpeg)
+	img := func(id int, format string) string { return instruction("img", id, 12, 0, "image/"+format, 0, 0) }
+	blob := func(id int, data string) string { return instruction("blob", id, data) }
+	end := func(id int) string { return instruction("end", id) }
+	opts := Options{SkipDamagedImages: true}
+	for name, damaged := range map[string]string{
+		"orphan":                  blob(0, "AAAA") + end(0),
+		"short PNG":               img(0, "png") + blob(0, "iVBO") + end(0),
+		"short WebP":              img(0, "webp") + blob(0, "UklG") + end(0),
+		"short JPEG":              img(0, "jpeg") + blob(0, "/9j/") + end(0),
+		"missing JPEG end marker": img(0, "jpeg") + blob(0, base64.StdEncoding.EncodeToString(jpeg[:len(jpeg)-2])) + end(0),
+		"missing data":            img(0, "jpeg") + blob(0, red) + instruction("blob", 0) + end(0),
+		"invalid base64":          img(0, "jpeg") + blob(0, red) + blob(0, "!bad") + end(0),
+		"overstated size":         img(0, "jpeg") + blob(0, red) + "4.blob,1.0,4096.AA==;" + end(0),
+		"understated size":        img(0, "jpeg") + blob(0, red) + "4.blob,1.0,2.AA==;" + end(0),
+		"embedded instruction":    img(0, "jpeg") + blob(0, "AA==;4.sync,4.9876;") + end(0),
+		"oversized blob":          img(0, "jpeg") + instruction("blob", 0, strings.Repeat("A", 40000)) + end(0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A second valid image spans the damage on another stream ID.
+			data := instruction("size", 0, 4, 3) + instruction("rect", 0, 0, 0, 4, 3) +
+				instruction("cfill", 12, 0, 0, 0, 255, 255) + instruction("sync", 1000) +
+				img(1, "jpeg") + blob(1, red) + damaged + instruction("sync", 1100) +
+				end(1) + instruction("sync", 1200) + instruction("rect", 0, 0, 0, 4, 3) +
+				instruction("cfill", 12, 0, 0, 0, 255, 255) + img(0, "jpeg") + blob(0, red) + end(0) +
+				instruction("sync", 1300) + instruction("sync", 1500) + "4.blob,1.0,16.QU"
+			got, _ := frames(t, data, opts)
+			if !reflect.DeepEqual(timestamps(got), []int64{1000, 1100, 1200, 1300, 1500}) {
+				t.Fatalf("presentations: %v", timestamps(got))
+			}
+			for i, frame := range got {
+				pixel := frame.RGBA().Pix[:4]
+				if i < 2 && !bytes.Equal(pixel, []byte{0, 0, 255, 255}) ||
+					i >= 2 && (pixel[0] < 250 || pixel[1] > 4 || pixel[2] > 4 || pixel[3] != 255) {
+					t.Fatalf("frame %d: unexpected pixel %v", i, pixel)
+				}
+			}
+			stats, err := Inspect(context.Background(), writeRecording(t, data), opts)
+			if err != nil || stats.Frames != 5 || stats.LastTimestamp != 1500 {
+				t.Fatalf("playback inspection: %+v, %v", stats, err)
+			}
+		})
+	}
+	// Exporters still receive a decode error without libjpeg exiting the process.
+	path := writeRecording(t, img(0, "jpeg")+blob(0, "/9j/")+end(0))
+	if _, err := Render(context.Background(), path, Options{}, func(Frame) error { return nil }); err == nil {
+		t.Fatal("strict render accepted a damaged JPEG")
+	}
 }
 
 func TestUnicodePathAndBinaryRecording(t *testing.T) {
@@ -231,7 +290,7 @@ func TestUnicodePathAndBinaryRecording(t *testing.T) {
 	if err != nil || stats.Frames != 3 || stats.BytesRead != uint64(len(data)) {
 		t.Fatalf("render Unicode path and binary bytes: %+v, %v", stats, err)
 	}
-	stats, err = Inspect(context.Background(), path, false)
+	stats, err = Inspect(context.Background(), path, Options{})
 	if err != nil || stats.LastTimestamp != 2000 || stats.BytesRead != uint64(len(data)) {
 		t.Fatalf("inspect Unicode path and binary bytes: %+v, %v", stats, err)
 	}
@@ -321,7 +380,7 @@ func TestCancellationAndIndependentInspection(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	stats, err := Inspect(ctx, path, false)
+	stats, err := Inspect(ctx, path, Options{})
 	if err != nil || stats.Frames != 4 || stats.FirstTimestamp != 1000 || stats.LastTimestamp != 2000 {
 		t.Fatalf("inspection blocked by paused render: %v, %+v", err, stats)
 	}
@@ -333,7 +392,7 @@ func TestMalformedInputAndInvalidFrames(t *testing.T) {
 		if _, err := Render(context.Background(), path, Options{}, func(Frame) error { return nil }); err == nil {
 			t.Errorf("accepted malformed suffix %q", suffix)
 		}
-		if _, err := Inspect(context.Background(), path, false); err == nil {
+		if _, err := Inspect(context.Background(), path, Options{}); err == nil {
 			t.Errorf("inspection accepted malformed suffix %q", suffix)
 		}
 	}

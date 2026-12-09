@@ -88,12 +88,16 @@ static int lock_recording(int fd) {
 #endif
 }
 
-static int64_t recording_position(int fd) {
+static int64_t recording_seek(int fd, int64_t offset, int whence) {
 #ifdef _WIN32
-    return _lseeki64(fd, 0, SEEK_CUR);
+    return _lseeki64(fd, offset, whence);
 #else
-    return lseek(fd, 0, SEEK_CUR);
+    return lseek(fd, offset, whence);
 #endif
+}
+
+static int64_t recording_position(int fd) {
+    return recording_seek(fd, 0, SEEK_CUR);
 }
 
 struct guacenc_video {
@@ -118,13 +122,19 @@ static _Thread_local bool rendering;
 
 struct guacenc_render_control {
     atomic_bool cancelled;
+    bool skip_damaged_images;
 };
 
 guacenc_render_control* guacenc_render_control_alloc(void) {
-    guacenc_render_control* control = malloc(sizeof(*control));
+    guacenc_render_control* control = calloc(1, sizeof(*control));
     if (control != NULL)
         atomic_init(&control->cancelled, false);
     return control;
+}
+
+void guacenc_render_control_skip_damaged_images(guacenc_render_control* control) {
+    if (control)
+        control->skip_damaged_images = true;
 }
 
 void guacenc_render_control_cancel(guacenc_render_control* control) {
@@ -139,6 +149,148 @@ void guacenc_render_control_free(guacenc_render_control* control) {
 static bool cancelled(guacenc_render_control* control) {
     return control != NULL
         && atomic_load_explicit(&control->cancelled, memory_order_relaxed);
+}
+
+static const char base64_chars[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* Fill a small buffer from the regular recording file, retrying short reads. */
+static ssize_t read_block(int fd, char* data, size_t capacity) {
+    size_t count = 0;
+    while (count < capacity) {
+        ssize_t n = read(fd, data + count, capacity - count);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            return -1;
+        if (!n)
+            break;
+        count += n;
+    }
+    return count;
+}
+
+/* Re-read from the last verified boundary: the upstream parser may have
+ * read ahead or overwritten delimiters. A blob's base64 argument cannot
+ * contain ';'. A ',' or '.' before it makes the boundary ambiguous. */
+static bool skip_broken_blob(int fd, int64_t* end, int* stream_index,
+        guacenc_render_control* control) {
+    int64_t position = *end;
+    if (recording_seek(fd, position, SEEK_SET) < 0)
+        return false;
+    char data[4097];
+    while (!cancelled(control)) {
+        ssize_t count = read_block(fd, data, sizeof(data) - 1);
+        if (count < 0)
+            return false;
+        int i = 0;
+        if (position == *end) {
+            data[count] = '\0';
+            char length[6], id[6];
+            if (sscanf(data, "4.blob,%5[0-9].%5[0-9],%*[0-9].%n",
+                        length, id, &i) != 2 || !i || (size_t) atoi(length) != strlen(id))
+                return false;
+            *stream_index = atoi(id);
+        }
+        for (; i < count; i++) {
+            if (data[i] == ';') {
+                position += i + 1;
+                if (recording_seek(fd, position, SEEK_SET) < 0)
+                    return false;
+                *end = position;
+                return true;
+            }
+            if (data[i] == ',' || data[i] == '.')
+                return false;
+        }
+        position += count;
+        if (count < (ssize_t) sizeof(data) - 1) {
+            *end = position;
+            return true;
+        }
+    }
+    return false;
+}
+
+static int read_instruction(guac_parser** parser, guac_socket* socket, int fd,
+        int64_t* end, guacenc_display* display,
+        guacenc_render_control* control) {
+    bool recover = control && control->skip_damaged_images;
+    for (;;) {
+        if (guac_parser_read(*parser, socket, -1) == 0) {
+            *end = recording_position(fd) - guac_parser_length(*parser);
+            return 0;
+        }
+        if (!recover || (guac_error != GUAC_STATUS_PROTOCOL_ERROR && guac_error != GUAC_STATUS_CLOSED))
+            return -1;
+        bool at_eof = guac_error == GUAC_STATUS_CLOSED;
+        int64_t position = recording_position(fd);
+        if (position == *end)
+            return -1;
+        int index;
+        if (!skip_broken_blob(fd, end, &index, control)) {
+            if (cancelled(control)) {
+                guac_error = GUAC_STATUS_CANCELED;
+                return -1;
+            }
+            /* EOF in an unfinished final instruction: keep the complete
+             * presentations before it, including a pending final sync. */
+            if (at_eof && recording_seek(fd, position, SEEK_SET) == position) {
+                *end = position;
+                guac_error = GUAC_STATUS_CLOSED;
+            }
+            else
+                guac_error = GUAC_STATUS_PROTOCOL_ERROR;
+            return -1;
+        }
+        if (display && index < GUACENC_DISPLAY_MAX_STREAMS)
+            guacenc_display_free_image_stream(display, index);
+        guac_parser_free(*parser);
+        *parser = guac_parser_alloc();
+        if (!*parser)
+            return -1;
+    }
+}
+
+/* Discard a damaged image as a unit. Other interleaved streams and all
+ * previously composited pixels remain usable. A later img may reuse the ID. */
+static int playback_instruction(guacenc_display* display, guac_parser* parser) {
+    const char* op = parser->opcode;
+    bool blob = strcmp(op, "blob") == 0;
+    bool end = strcmp(op, "end") == 0;
+    if (!blob && !end && strcmp(op, "img") != 0)
+        return guacenc_handle_instruction(display, op, parser->argc, parser->argv);
+    if (!parser->argc)
+        return 0;
+    char* tail;
+    long index = strtol(parser->argv[0], &tail, 10);
+    if (tail == parser->argv[0] || *tail || index < 0 || index >= GUACENC_DISPLAY_MAX_STREAMS)
+        return 0;
+    if (!blob && !end) {
+        if (parser->argc < 6)
+            return guacenc_display_free_image_stream(display, index);
+        return guacenc_handle_img(display, parser->argc, parser->argv);
+    }
+    guacenc_image_stream* stream = display->image_streams[index];
+    if (!stream)
+        return 0; /* Orphaned chunks, including streams for non-image data. */
+    if (blob) {
+        if (parser->argc == 2) {
+            const char* data = parser->argv[1];
+            size_t digits = strspn(data, base64_chars);
+            size_t padding = strspn(data + digits, "=");
+            if (!data[digits + padding] && digits % 4 != 1 && padding <= 2
+                    && (!padding || (digits + padding) % 4 == 0))
+                return guacenc_handle_blob(display, parser->argc, parser->argv);
+        }
+        return guacenc_display_free_image_stream(display, index);
+    }
+    guacenc_buffer* buffer = guacenc_display_get_related_buffer(display, stream->index);
+    if (!buffer)
+        return 1;
+    /* A decoder rejects a partial PNG, JPEG or WebP before drawing it. */
+    guacenc_image_stream_end(stream, buffer);
+    return guacenc_display_free_image_stream(display, index);
 }
 
 static int fail(char* error, size_t size, const char* message) {
@@ -324,21 +476,17 @@ int guacenc_render_file_controlled(const char* path,
         goto cleanup;
     }
 
-    /* All protocol parsing and opcode dispatch are provided by upstream. */
-    while (guac_parser_read(parser, socket, -1) == 0) {
+    bool recover = control && control->skip_damaged_images;
+    while (read_instruction(&parser, socket, fd, &last_instruction_end, display, control) == 0) {
         if (cancelled(control)) {
             fail(error, error_size, "Rendering cancelled");
             goto cleanup;
         }
-        int64_t position = recording_position(fd);
-        if (position >= 0) {
-            display->output->input_offset = (uint64_t) position;
-            last_instruction_end = position - guac_parser_length(parser);
-        }
+        display->output->input_offset = last_instruction_end + guac_parser_length(parser);
         if (strcmp(parser->opcode, "sync") != 0)
             display->output->dirty = true;
-        if (guacenc_handle_instruction(display, parser->opcode,
-                parser->argc, parser->argv)) {
+        if (recover ? playback_instruction(display, parser)
+                    : guacenc_handle_instruction(display, parser->opcode, parser->argc, parser->argv)) {
             if (error != NULL && error_size > 0)
                 snprintf(error, error_size, "Upstream handler failed for '%s'", parser->opcode);
             goto cleanup;
@@ -414,14 +562,11 @@ int guacenc_inspect_file(const char* path, int force,
         fail(error, error_size, "Cannot allocate recording parser");
         goto inspect_cleanup;
     }
-    while (guac_parser_read(parser, socket, -1) == 0) {
+    while (read_instruction(&parser, socket, fd, &last_instruction_end, NULL, control) == 0) {
         if (cancelled(control)) {
             fail(error, error_size, "Inspection cancelled");
             goto inspect_cleanup;
         }
-        int64_t position = recording_position(fd);
-        if (position >= 0)
-            last_instruction_end = position - guac_parser_length(parser);
         const char* timestamp = NULL;
         if (strcmp(parser->opcode, "sync") == 0) {
             if (parser->argc < 1) {
