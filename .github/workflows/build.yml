@@ -179,7 +179,8 @@ jobs:
           mkdir -p incoming/desktop
           case "$RUNNER_OS" in
             Windows)
-              unzip -q "incoming/dist/$package.zip" -d incoming/desktop
+              pwsh -NoProfile -NonInteractive -Command \
+                "Expand-Archive -LiteralPath 'incoming/dist/$package.zip' -DestinationPath 'incoming/desktop' -ErrorAction Stop"
               bin="$PWD/incoming/desktop/$package"
               ;;
             macOS)
