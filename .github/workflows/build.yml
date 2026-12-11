@@ -40,7 +40,13 @@ jobs:
           cache: false
       - name: Install dependency build tools
         run: |
-          sudo apt-get update
+          # These packages all come from Ubuntu. Optional runner repositories
+          # can return 403 even when the Ubuntu package indices are healthy.
+          source_list=/etc/apt/sources.list
+          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            source_list=/etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo apt-get -o Dir::Etc::sourcelist="$source_list" -o Dir::Etc::sourceparts=- update
           sudo apt-get install -y llvm cmake ninja-build pkg-config xz-utils python3-venv nasm make
           python3 -m venv "$RUNNER_TEMP/meson"
           "$RUNNER_TEMP/meson/bin/pip" install meson==1.12.1
@@ -97,10 +103,10 @@ jobs:
             runner: windows-11-arm
             suffix: .exe
           - target: darwin-amd64
-            runner: macos-15-intel
+            runner: macos-26-intel
             suffix: ''
           - target: darwin-arm64
-            runner: macos-15
+            runner: macos-26
             suffix: ''
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -117,9 +123,28 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-      - name: Install FFmpeg on macOS
-        if: runner.os == 'macOS'
+      - name: Install FFmpeg on Apple Silicon
+        if: matrix.target == 'darwin-arm64'
         run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+      - name: Install FFmpeg and ffprobe for Intel macOS tests
+        if: matrix.target == 'darwin-amd64'
+        run: |
+          bin="$RUNNER_TEMP/test-ffmpeg"
+          mkdir -p "$bin"
+          cd "$bin"
+          base=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+          for tool in ffmpeg ffprobe; do
+            curl -fsSL --retry 3 "$base/$tool-darwin-x64.gz" -o "$tool.gz"
+          done
+          shasum -a 256 -c <<'CHECKSUMS'
+          929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106  ffmpeg.gz
+          d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186  ffprobe.gz
+          CHECKSUMS
+          gunzip ffmpeg.gz ffprobe.gz
+          chmod +x ffmpeg ffprobe
+          ./ffmpeg -version
+          ./ffprobe -version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Verify native runner and application architecture
         run: |
           target="${{ matrix.target }}"
