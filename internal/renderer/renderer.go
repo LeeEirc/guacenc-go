@@ -57,16 +57,25 @@ type renderState struct {
 // concurrent Render: the upstream compositor serializes rendering sessions.
 // Gzip input is detected by its magic bytes and expanded to a temporary file.
 func Render(ctx context.Context, path string, opts Options, callback func(Frame) error) (Stats, error) {
-	return render(ctx, path, opts, callback, false)
+	return renderInput(ctx, path, opts, callback, false)
 }
 
 // RenderBorrowed exposes native pixels only until the callback returns. A
 // consumer retaining a frame must copy it before returning from the callback.
 func RenderBorrowed(ctx context.Context, path string, opts Options, callback func(Frame) error) (Stats, error) {
-	return render(ctx, path, opts, callback, true)
+	return renderInput(ctx, path, opts, callback, true)
 }
 
-func render(ctx context.Context, path string, opts Options, callback func(Frame) error, borrowed bool) (Stats, error) {
+func renderInput(ctx context.Context, path string, opts Options, callback func(Frame) error, borrowed bool) (Stats, error) {
+	rawPath, cleanup, err := PrepareInput(ctx, path, opts)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer cleanup()
+	return render(ctx, rawPath, opts, callback, borrowed, nil, 0)
+}
+
+func render(ctx context.Context, path string, opts Options, callback func(Frame) error, borrowed bool, cache *C.guacenc_seek_cache, targetMS int64) (Stats, error) {
 	if callback == nil {
 		return Stats{}, errors.New("frame callback is required")
 	}
@@ -74,6 +83,9 @@ func render(ctx context.Context, path string, opts Options, callback func(Frame)
 	handle := cgo.NewHandle(state)
 	defer handle.Delete()
 	stats, err := withInput(ctx, path, opts, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
+		if cache != nil {
+			C.guacenc_render_control_seek(control, cache, C.int64_t(targetMS))
+		}
 		return C.guacenc_go_render(cpath, C.uintptr_t(handle), boolean(!opts.AllSyncs), boolean(opts.Force), control, out, message, size)
 	})
 	if state.panicked {
@@ -91,6 +103,15 @@ func render(ctx context.Context, path string, opts Options, callback func(Frame)
 // for a playback progress bar; Render determines actual drawable frames.
 // Inspect checks protocol framing, not every instruction's semantic validity.
 func Inspect(ctx context.Context, path string, opts Options) (Stats, error) {
+	rawPath, cleanup, err := PrepareInput(ctx, path, opts)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer cleanup()
+	return inspect(ctx, rawPath, opts)
+}
+
+func inspect(ctx context.Context, path string, opts Options) (Stats, error) {
 	return withInput(ctx, path, opts, func(cpath *C.char, control *C.guacenc_render_control, out *C.guacenc_render_stats, message *C.char, size C.size_t) C.int {
 		return C.guacenc_inspect_file(cpath, boolean(opts.Force), control, out, message, size)
 	})
@@ -152,12 +173,7 @@ func withInput(ctx context.Context, path string, opts Options, run func(*C.char,
 	if strings.IndexByte(path, 0) >= 0 {
 		return Stats{}, errors.New("recording path contains a NUL byte")
 	}
-	rawPath, cleanup, err := PrepareInput(ctx, path, opts)
-	if err != nil {
-		return Stats{}, err
-	}
-	defer cleanup()
-	cpath := C.CString(rawPath)
+	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 	control := C.guacenc_render_control_alloc()
 	if control == nil {
@@ -213,6 +229,9 @@ func (r contextReader) Read(p []byte) (int, error) {
 // PrepareInput expands a gzip recording once for a playback session. The
 // caller releases the backing file after all seeks and inspection have ended.
 func PrepareInput(ctx context.Context, path string, opts Options) (string, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	source, err := os.Open(path)
 	if err != nil {
 		return "", nil, err

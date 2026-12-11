@@ -32,8 +32,7 @@ type Player struct {
 	cancel         context.CancelFunc
 	renderCancel   context.CancelFunc
 	wg             sync.WaitGroup
-	path           string
-	renderOptions  renderer.Options
+	source         *renderer.Playback
 	generation     uint64
 	wake           chan struct{}
 	base           float64
@@ -63,9 +62,9 @@ func NewNative(ctx context.Context, path string) *Player {
 func newPlayer(ctx context.Context, path string, force, raw bool) *Player {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &Player{
-		ctx: ctx, cancel: cancel, path: path, raw: raw,
-		renderOptions: renderer.Options{Force: force, SkipDamagedImages: true},
-		changed:       make(chan struct{}, 1), wake: make(chan struct{}),
+		ctx: ctx, cancel: cancel, raw: raw,
+		source:  renderer.NewPlayback(ctx, path, renderer.Options{Force: force, SkipDamagedImages: true}),
+		changed: make(chan struct{}, 1), wake: make(chan struct{}),
 		state: State{Speed: 1, Playing: true, Duration: -1},
 	}
 	p.mu.Lock()
@@ -74,7 +73,7 @@ func newPlayer(ctx context.Context, path string, force, raw bool) *Player {
 	p.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
-		stats, err := renderer.Inspect(ctx, path, p.renderOptions)
+		stats, err := p.source.Inspect(ctx)
 		if err != nil {
 			return
 		}
@@ -189,6 +188,7 @@ func (p *Player) Close() {
 	p.signalLocked()
 	p.mu.Unlock()
 	p.wg.Wait()
+	p.source.Close()
 }
 
 func (p *Player) startLocked(target float64) {
@@ -292,9 +292,18 @@ func (p *Player) render(ctx context.Context, generation uint64, target float64) 
 	var previous *renderer.Frame
 	started := false
 	seen := false
-	stats, err := renderer.RenderBorrowed(ctx, p.path, p.renderOptions, func(f renderer.Frame) error {
+	targetMS := int64(math.MaxInt64)
+	if target*1000 < math.MaxInt64 {
+		targetMS = int64(target * 1000)
+		// Multiplication can round a position just before a frame up to
+		// its exact millisecond. Keep the prior presentation available.
+		if float64(targetMS)/1000 > target {
+			targetMS--
+		}
+	}
+	stats, err := p.source.RenderFrom(ctx, targetMS, func(f renderer.Frame, origin int64) error {
 		if !seen {
-			first = f.Timestamp
+			first = origin
 			seen = true
 			p.mu.Lock()
 			if generation == p.generation {

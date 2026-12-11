@@ -55,6 +55,15 @@ GUACENC_API int guacenc_render_file(const char* path,
  * control and must keep it alive until render_file_controlled returns and all
  * calls to cancel have finished. Cancellation is thread-safe. */
 typedef struct guacenc_render_control guacenc_render_control;
+/* Playback cache belongs to one player. Release it after rendering has stopped.
+ * Read the origin from a frame callback or between renders. Seek offsets are
+ * relative to the first drawable frame. */
+typedef struct guacenc_seek_cache guacenc_seek_cache;
+GUACENC_API guacenc_seek_cache* guacenc_seek_cache_alloc(void);
+GUACENC_API void guacenc_seek_cache_free(guacenc_seek_cache* cache);
+GUACENC_API int64_t guacenc_seek_cache_origin(const guacenc_seek_cache* cache);
+GUACENC_API void guacenc_render_control_seek(guacenc_render_control* control,
+        guacenc_seek_cache* cache, int64_t relative_ms);
 GUACENC_API guacenc_render_control* guacenc_render_control_alloc(void);
 /* Enable best-effort recovery of damaged image streams for playback.
  * Call before starting rendering or inspection with this control. */

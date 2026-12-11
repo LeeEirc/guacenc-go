@@ -1,8 +1,8 @@
 #include "config.h"
 #include "display.h"
 #include "instructions.h"
-#include "parse.h"
 #include "recording-reader.h"
+#include "seek-cache.h"
 #include "video.h"
 #include "guacenc/renderer.h"
 
@@ -96,6 +96,9 @@ struct guacenc_video {
     guac_timestamp timestamp;
     guac_timestamp last_emitted;
     uint64_t input_offset;
+    int64_t instruction_end;
+    int64_t seek_floor;
+    guacenc_seek_cache* cache;
     bool changed_only;
     bool dirty;
     bool emitted;
@@ -109,6 +112,8 @@ static _Thread_local bool rendering;
 struct guacenc_render_control {
     atomic_bool cancelled;
     bool skip_damaged_images;
+    guacenc_seek_cache* cache;
+    int64_t relative_ms;
 };
 
 guacenc_render_control* guacenc_render_control_alloc(void) {
@@ -121,6 +126,12 @@ guacenc_render_control* guacenc_render_control_alloc(void) {
 void guacenc_render_control_skip_damaged_images(guacenc_render_control* control) {
     if (control)
         control->skip_damaged_images = true;
+}
+
+void guacenc_render_control_seek(guacenc_render_control* control,
+        guacenc_seek_cache* cache, int64_t relative_ms) {
+    control->cache = cache;
+    control->relative_ms = relative_ms;
 }
 
 void guacenc_render_control_cancel(guacenc_render_control* control) {
@@ -314,6 +325,9 @@ int guacenc_display_sync(guacenc_display* display, guac_timestamp timestamp) {
         display->output->pending = false;
         return 0;
     }
+    seek_cache_record(display->output->cache, display, display->output->instruction_end);
+    if (timestamp < display->output->seek_floor)
+        return 0;
     if (guacenc_display_flatten(display)
             || guacenc_video_advance_timeline(display->output, timestamp))
         return 1;
@@ -365,8 +379,16 @@ int guacenc_render_file_controlled(const char* path,
 
     if (open_reader(&reader, path, force, control, error, error_size))
         goto cleanup;
-    display = guacenc_display_alloc(NULL, NULL, 0, 0, 0);
-    if (display == NULL) {
+    guacenc_seek_cache* cache = control ? control->cache : NULL;
+    int64_t floor = 0;
+    if (cache && !seek_cache_begin(cache, control->relative_ms, &reader, &display, &floor)) {
+        fail(error, error_size, reader.error);
+        goto cleanup;
+    }
+    int64_t end = reader.end;
+    if (!display)
+        display = guacenc_display_alloc(NULL, NULL, 0, 0, 0);
+    if (!display) {
         fail(error, error_size, "Cannot allocate renderer display");
         goto cleanup;
     }
@@ -374,6 +396,15 @@ int guacenc_render_file_controlled(const char* path,
     display->output->userdata = userdata;
     display->output->stats = stats;
     display->output->changed_only = changed_only != 0;
+    display->output->cache = cache;
+    display->output->seek_floor = floor;
+    if (end) {
+        display->output->input_offset = display->output->instruction_end = end;
+        if (guacenc_display_sync(display, display->last_sync) || display->output->failed) {
+            fail(error, error_size, "Cannot present restored display");
+            goto cleanup;
+        }
+    }
     recording_event event;
     while ((event = recording_reader_next(&reader)) != RECORDING_EOF) {
         if (event == RECORDING_ERROR) {
@@ -387,6 +418,7 @@ int guacenc_render_file_controlled(const char* path,
         }
         guac_parser* parser = reader.parser;
         display->output->input_offset = reader.bytes_read;
+        display->output->instruction_end = reader.end;
         if (strcmp(parser->opcode, "sync") != 0)
             display->output->dirty = true;
         if (render_instruction(display, parser, reader.recover)) {
@@ -457,31 +489,17 @@ int guacenc_inspect_file(const char* path, int force,
         }
         if (event == RECORDING_DAMAGED_BLOB)
             continue;
-        guac_parser* parser = reader.parser;
-        const char* timestamp = NULL;
-        if (strcmp(parser->opcode, "sync") == 0) {
-            if (parser->argc < 1) {
-                fail(error, error_size, "Upstream handler failed for 'sync'");
-                goto inspect_cleanup;
-            }
-            timestamp = parser->argv[0];
+        int64_t value;
+        int timed = recording_reader_timestamp(&reader, &value);
+        if (timed < 0) {
+            fail(error, error_size, reader.error);
+            goto inspect_cleanup;
         }
-        else if (strcmp(parser->opcode, "mouse") == 0) {
-            if (parser->argc < 2) {
-                fail(error, error_size, "Upstream handler failed for 'mouse'");
-                goto inspect_cleanup;
-            }
-            if (parser->argc >= 4)
-                timestamp = parser->argv[3];
-        }
-        if (timestamp != NULL) {
-            guac_timestamp value = guacenc_parse_timestamp(timestamp);
-            if (value >= last_timestamp) {
-                if (stats->frames == 0)
-                    stats->first_timestamp = value;
-                stats->frames++;
-                stats->last_timestamp = last_timestamp = value;
-            }
+        if (timed && value >= last_timestamp) {
+            if (stats->frames == 0)
+                stats->first_timestamp = value;
+            stats->frames++;
+            stats->last_timestamp = last_timestamp = value;
         }
     }
     result = 0;

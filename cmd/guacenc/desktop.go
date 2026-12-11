@@ -13,7 +13,6 @@ import (
 
 	"github.com/LeeEirc/guacenc-go/internal/desktopipc"
 	"github.com/LeeEirc/guacenc-go/internal/player"
-	"github.com/LeeEirc/guacenc-go/internal/renderer"
 )
 
 // Each window owns its engine via anonymous pipes. EOF cancels playback or
@@ -45,12 +44,7 @@ func desktopWorker(ctx context.Context, args []string, out, stderr io.Writer) er
 			}
 		}
 	}()
-	path, cleanup, err := renderer.PrepareInput(ctx, args[1], renderer.Options{SkipDamagedImages: true})
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	p := player.NewNative(ctx, path)
+	p := player.NewNative(ctx, args[1])
 	defer p.Close()
 	buffer := bufio.NewWriterSize(out, 32<<10)
 	encoder := json.NewEncoder(buffer)
@@ -98,6 +92,7 @@ func desktopWorker(ctx context.Context, args []string, out, stderr io.Writer) er
 			if !ok {
 				return nil
 			}
+			var err error
 			switch c.Action {
 			case "play":
 				p.Resume()

@@ -1,4 +1,5 @@
 #include "recording-reader.h"
+#include "parse.h"
 
 #include <guacamole/error.h>
 #include <errno.h>
@@ -8,7 +9,39 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <io.h>
+#include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
+
+bool recording_reader_file_id(const recording_reader* reader, recording_file_id* id) {
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle((HANDLE) _get_osfhandle(reader->fd), &info))
+        return false;
+    *id = (recording_file_id){
+        .device = info.dwVolumeSerialNumber,
+        .file = ((uint64_t) info.nFileIndexHigh << 32) | info.nFileIndexLow,
+        .size = ((uint64_t) info.nFileSizeHigh << 32) | info.nFileSizeLow,
+        .modified = ((uint64_t) info.ftLastWriteTime.dwHighDateTime << 32)
+                    | info.ftLastWriteTime.dwLowDateTime
+    };
+#else
+    struct stat info;
+    if (fstat(reader->fd, &info))
+        return false;
+#ifdef __APPLE__
+    struct timespec modified = info.st_mtimespec;
+#else
+    struct timespec modified = info.st_mtim;
+#endif
+    *id = (recording_file_id){
+        .device = info.st_dev, .file = info.st_ino, .size = info.st_size,
+        .modified = modified.tv_sec, .modified_nsec = modified.tv_nsec
+    };
+#endif
+    return true;
+}
 
 static int64_t recording_seek(int fd, int64_t offset, int whence) {
 #ifdef _WIN32
@@ -52,6 +85,42 @@ static bool seek_to(recording_reader* reader, int64_t position) {
         return true;
     reader->error = strerror(errno);
     return false;
+}
+
+bool recording_reader_restart(recording_reader* reader, int64_t end) {
+    if (!seek_to(reader, end))
+        return false;
+    guac_parser_free(reader->parser);
+    reader->parser = guac_parser_alloc();
+    if (!reader->parser) {
+        reader->error = guac_status_string(guac_error);
+        return false;
+    }
+    reader->end = reader->bytes_read = end;
+    return true;
+}
+
+int recording_reader_timestamp(recording_reader* reader, int64_t* timestamp) {
+    guac_parser* p = reader->parser;
+    if (!strcmp(p->opcode, "sync")) {
+        if (p->argc < 1) {
+            reader->error = "Upstream handler failed for 'sync'";
+            return -1;
+        }
+        *timestamp = guacenc_parse_timestamp(p->argv[0]);
+        return 1;
+    }
+    if (!strcmp(p->opcode, "mouse")) {
+        if (p->argc < 2) {
+            reader->error = "Upstream handler failed for 'mouse'";
+            return -1;
+        }
+        if (p->argc >= 4) {
+            *timestamp = guacenc_parse_timestamp(p->argv[3]);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Return the boundary after the blob's base64 field, or -1 if the start of
@@ -178,14 +247,7 @@ recording_event recording_reader_next(recording_reader* reader) {
         return RECORDING_ERROR;
     }
 
-    if (!seek_to(reader, boundary))
+    if (!recording_reader_restart(reader, boundary))
         return RECORDING_ERROR;
-    guac_parser_free(parser);
-    reader->parser = guac_parser_alloc();
-    if (!reader->parser) {
-        reader->error = guac_status_string(guac_error);
-        return RECORDING_ERROR;
-    }
-    reader->end = boundary;
     return RECORDING_DAMAGED_BLOB;
 }
