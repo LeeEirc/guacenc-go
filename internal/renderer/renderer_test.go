@@ -241,6 +241,8 @@ func TestPlaybackSkipsDamagedImageStreams(t *testing.T) {
 		"missing JPEG end marker": img(0, "jpeg") + blob(0, base64.StdEncoding.EncodeToString(jpeg[:len(jpeg)-2])) + end(0),
 		"missing data":            img(0, "jpeg") + blob(0, red) + instruction("blob", 0) + end(0),
 		"invalid base64":          img(0, "jpeg") + blob(0, red) + blob(0, "!bad") + end(0),
+		"unsupported layer":       instruction("img", 0, 12, 100, "image/jpeg", 0, 0) + blob(0, red) + end(0),
+		"unsupported buffer":      instruction("img", 0, 12, -4097, "image/jpeg", 0, 0) + blob(0, red) + end(0),
 		"overstated size":         img(0, "jpeg") + blob(0, red) + "4.blob,1.0,4096.AA==;" + end(0),
 		"understated size":        img(0, "jpeg") + blob(0, red) + "4.blob,1.0,2.AA==;" + end(0),
 		"embedded instruction":    img(0, "jpeg") + blob(0, "AA==;4.sync,4.9876;") + end(0),
@@ -275,6 +277,48 @@ func TestPlaybackSkipsDamagedImageStreams(t *testing.T) {
 	path := writeRecording(t, img(0, "jpeg")+blob(0, "/9j/")+end(0))
 	if _, err := Render(context.Background(), path, Options{}, func(Frame) error { return nil }); err == nil {
 		t.Fatal("strict render accepted a damaged JPEG")
+	}
+}
+
+func TestBlobOverlappingFollowingSync(t *testing.T) {
+	sync := instruction("sync", 1050)
+	data := instruction("size", 0, 4, 3) + instruction("sync", 1000) +
+		instruction("img", 0, 12, 0, "image/png", 0, 0) +
+		fmt.Sprintf("4.blob,1.0,%d.AA==;", len("AA==")+len(sync)) + sync + instruction("end", 0)
+	opts := Options{SkipDamagedImages: true, AllSyncs: true}
+	got, _ := frames(t, data, opts)
+	if !reflect.DeepEqual(timestamps(got), []int64{1000, 1050}) {
+		t.Fatalf("presentations: %v", timestamps(got))
+	}
+	stats, err := Inspect(context.Background(), writeRecording(t, data), opts)
+	if err != nil || stats.Frames != 2 || stats.LastTimestamp != 1050 {
+		t.Fatalf("inspection: %+v, %v", stats, err)
+	}
+}
+
+func TestStrictRenderRequiresAnEndForEachImage(t *testing.T) {
+	jpeg, err := os.ReadFile(filepath.Join("..", "..", "tests", "data", "red.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := instruction("img", 5, 12, 0, "image/jpeg", 0, 0)
+	complete := start + instruction("blob", 5, base64.StdEncoding.EncodeToString(jpeg)) + instruction("end", 5)
+	for _, tc := range []struct {
+		name    string
+		streams string
+		wantErr bool
+	}{
+		{"reuse after end", complete + complete, false},
+		{"reuse before end", start + complete, true},
+		{"one of two still open", instruction("img", 6, 12, 0, "image/png", 0, 0) + complete, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeRecording(t, instruction("size", 0, 4, 3)+tc.streams+instruction("sync", 1000))
+			_, err := Render(context.Background(), path, Options{}, func(Frame) error { return nil })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("strict render: %v", err)
+			}
+		})
 	}
 }
 

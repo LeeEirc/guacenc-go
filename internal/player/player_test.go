@@ -104,9 +104,14 @@ func TestSeekExactTimestampWhilePaused(t *testing.T) {
 }
 
 func TestNativePlaybackSeeksPastDamagedBlob(t *testing.T) {
-	data := instruction("size", 0, 4, 2) + instruction("sync", 1000) +
-		instruction("img", 0, 12, 0, "image/jpeg", 0, 0) + "4.blob,1.0,12./9j/;" + instruction("end", 0) +
-		instruction("rect", 0, 0, 0, 4, 2) + instruction("cfill", 12, 0, 0, 255, 0, 255) +
+	rect := instruction("rect", 0, 0, 0, 4, 2)
+	afterBlob := instruction("end", 0) + rect
+	// The wrong length lands exactly on the rectangle's final semicolon.
+	// Losing that rectangle leaves every pixel red when the green fill runs.
+	blob := fmt.Sprintf("4.blob,1.0,%d./9j/;", len("/9j/")+len(afterBlob))
+	data := instruction("size", 0, 4, 2) + rect + instruction("cfill", 12, 0, 255, 0, 0, 255) + instruction("sync", 1000) +
+		instruction("img", 0, 12, 0, "image/jpeg", 0, 0) + blob + afterBlob +
+		instruction("cfill", 12, 0, 0, 255, 0, 255) +
 		instruction("sync", 2000) + instruction("sync", 4000) + "4.blob,1.0,8.AA"
 	path := filepath.Join(t.TempDir(), "partial.replay")
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
@@ -114,15 +119,22 @@ func TestNativePlaybackSeeksPastDamagedBlob(t *testing.T) {
 	}
 	p := NewNative(context.Background(), path)
 	defer p.Close()
-	await(t, p, func(s State) bool { return s.Sequence > 0 && s.Duration == 3 })
-	p.Pause()
+	if err := p.SetSpeed(16); err != nil {
+		t.Fatal(err)
+	}
+	await(t, p, func(s State) bool { return !s.Playing && s.Position == 3 })
+	green := bytes.Repeat([]byte{0, 255, 0, 255}, 8)
+	_, final := p.TakeSnapshot(nil)
+	if final == nil || !bytes.Equal(final.Pix, green) {
+		t.Fatalf("final picture after damaged blob: %v", final)
+	}
 	previous := p.State().Sequence
 	if err := p.Seek(1.5); err != nil {
 		t.Fatal(err)
 	}
 	await(t, p, func(s State) bool { return !s.Loading && s.Sequence > previous })
 	state, frame := p.TakeSnapshot(nil)
-	if state.Position != 1.5 || state.Playing || frame == nil || !bytes.Equal(frame.Pix[:4], []byte{0, 255, 0, 255}) {
+	if state.Position != 1.5 || state.Playing || frame == nil || !bytes.Equal(frame.Pix, green) {
 		t.Fatalf("seek after damaged image: %+v, frame %v", state, frame)
 	}
 }

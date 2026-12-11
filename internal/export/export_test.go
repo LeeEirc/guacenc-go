@@ -94,6 +94,30 @@ func TestFramesPixelsMetadataAndResolution(t *testing.T) {
 	}
 }
 
+func TestVideoRejectsUnclosedImageStream(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unfinished.guac")
+	output := filepath.Join(dir, "unfinished.mp4")
+	data := instruction("size", 0, 8, 8) + instruction("sync", 1000) +
+		instruction("img", 7, 12, 0, "image/png", 0, 0) + instruction("blob", 7, "iVBO") +
+		instruction("sync", 1200)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Video(context.Background(), path, output, VideoOptions{}); err == nil || !strings.Contains(err.Error(), "image stream 7") {
+		t.Fatalf("expected unfinished stream error, got %v", err)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("unexpected output: %v", err)
+	}
+	if temps, err := filepath.Glob(filepath.Join(dir, ".guacenc-video-*")); err != nil || len(temps) != 0 {
+		t.Fatalf("temporary output: %v, %v", temps, err)
+	}
+}
+
 func TestFramesRollbackOnMalformedRecording(t *testing.T) {
 	input := fixture(t, false)
 	f, err := os.OpenFile(input, os.O_APPEND|os.O_WRONLY, 0600)
