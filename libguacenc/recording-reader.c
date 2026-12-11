@@ -1,3 +1,8 @@
+/* Expose the Darwin timespec fields when config.h also requests POSIX APIs. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include "recording-reader.h"
 #include "parse.h"
 
